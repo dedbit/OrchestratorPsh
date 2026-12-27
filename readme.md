@@ -160,6 +160,7 @@ graph TD
     CommonConnections
     Configuration
     MessagingModule
+    ComputerReporting
 ```
 
 - **CommonConnections**: Standalone, provides connection config and caching.
@@ -169,3 +170,4 @@ graph TD
 - **OrchestratorCommon**: Loader, re-exports OrchestratorAzure functions.
 - **CosmosDB**: Uses OrchestratorAzure and Configuration.
 - **MessagingModule**: Uses OrchestratorAzure and Configuration.
+- **ComputerReporting**: Standalone; reuses `CoreUpdaterPackage/ScheduledTask/task-scheduler.ps1` for scheduled-task registration. Reports to the `HomeAutomation` repo's Computer Inventory server; see [dedbit/OrchestratorPsh#5](https://github.com/dedbit/OrchestratorPsh/issues/5).

@@ -29,7 +29,11 @@ function CreateOrUpdateSchaduledTask {
         [Parameter(Mandatory=$false)]
         [string]$DaysOfWeek,
         [Parameter(Mandatory=$false)]
-        [string]$Interval
+        [string]$Interval,
+        [Parameter(Mandatory=$false)]
+        [string]$StartupDelay,
+        [Parameter(Mandatory=$false)]
+        [switch]$StartWhenAvailable
     )
 
     $passwordLength = if ($ServiceAccountPassword) { $ServiceAccountPassword.Length } else { 0 }
@@ -127,13 +131,23 @@ function CreateOrUpdateSchaduledTask {
     }
     elseif ($TriggerKind -eq "Daily") {
         $Trigger = New-ScheduledTaskTrigger -Daily -At $StartTime
+    }
+    elseif ($TriggerKind -eq "AtStartup") {
+        $Trigger = New-ScheduledTaskTrigger -AtStartup
+        if ($StartupDelay) {
+            $Trigger.Delay = $StartupDelay
+        }
     } else {
         throw "TriggerKind must be provided"
     }
 
     # Herunder kører vi kun, hvis det er Daily eller Repeat
 
-    $Settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew
+    if ($StartWhenAvailable) {
+        $Settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable
+    } else {
+        $Settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew
+    }
 
     # Tjek om tasken allerede eksisterer
     $Task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
@@ -143,6 +157,9 @@ function CreateOrUpdateSchaduledTask {
             Write-Host "Task $TaskName already exists. Updating it."
             if ($ServiceAccountUsername -and $ServiceAccountPassword) {
                 Set-ScheduledTask -TaskName $TaskName -TaskPath $TaskPath -Action $Action -Trigger $Trigger -Settings $Settings -User "$($ServiceAccountUsername)" -Password "$($ServiceAccountPassword)"
+            } elseif ($ServiceAccountUsername) {
+                # Password-less service account (e.g. SYSTEM) runs without a logged-on user
+                Set-ScheduledTask -TaskName $TaskName -TaskPath $TaskPath -Action $Action -Trigger $Trigger -Settings $Settings -User "$($ServiceAccountUsername)"
             } else {
                 # Use current user without password (runs only when user is logged on)
                 $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
@@ -152,6 +169,9 @@ function CreateOrUpdateSchaduledTask {
             Write-Host "Creating new task $TaskName"
             if ($ServiceAccountUsername -and $ServiceAccountPassword) {
                 Register-ScheduledTask -User "$($ServiceAccountUsername)" -Password "$($ServiceAccountPassword)" -TaskName $TaskName -TaskPath $TaskPath -Action $Action -Trigger $Trigger -Settings $Settings
+            } elseif ($ServiceAccountUsername) {
+                # Password-less service account (e.g. SYSTEM) runs without a logged-on user
+                Register-ScheduledTask -User "$($ServiceAccountUsername)" -TaskName $TaskName -TaskPath $TaskPath -Action $Action -Trigger $Trigger -Settings $Settings
             } else {
                 # Use current user without password (runs only when user is logged on)
                 $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
