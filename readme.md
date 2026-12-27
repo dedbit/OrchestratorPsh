@@ -1,5 +1,7 @@
 # Azure Infrastructure Deployment
 
+See [specs/blueprint/blueprint.md](specs/blueprint/blueprint.md) for how the application works today, and [specs/](specs/) for specs in general.
+
 ## Prerequisites
 
 ### Install Bicep CLI
