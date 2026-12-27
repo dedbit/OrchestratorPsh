@@ -67,7 +67,7 @@ function Get-ComputerReportingOsInfo {
     }
 }
 
-# Registers the module's scheduled tasks: at startup (10 minute delay) and daily at 12:00, both running as SYSTEM.
+# Registers the module's scheduled tasks: at startup (10 minute delay) and every 5 minutes thereafter, both running as SYSTEM.
 function Register-ComputerReportingScheduledTask {
     [CmdletBinding()]
     param(
@@ -101,8 +101,8 @@ function Register-ComputerReportingScheduledTask {
         -TaskPath $script:TaskPath `
         -SoftwarePath $BatchFilePath `
         -WorkingDirectory $WorkingDirectory `
-        -TriggerKind "Daily" `
-        -StartTime "12:00" `
+        -TriggerKind "Repeat" `
+        -Interval "PT5M" `
         -ServiceAccountUsername "SYSTEM" `
         -StartWhenAvailable
 }

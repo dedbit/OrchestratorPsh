@@ -46,7 +46,7 @@ graph TD
 
 - **Local settings file** – *File System Access*: `C:\ProgramData\ComputerInventory\settings.json`, readable only by SYSTEM and Administrators.
 - **Computer Inventory server** – *HTTPS/HTTP, `X-Api-Key` header*: `POST /api/checkin` on the server configured by `Install-ComputerReporting`.
-- **Windows Task Scheduler** – *`task-scheduler.ps1`*: registers `ComputerReporting-Startup` (at startup, 10 min delay) and `ComputerReporting-Daily` (daily at 12:00), both as SYSTEM.
+- **Windows Task Scheduler** – *`task-scheduler.ps1`*: registers `ComputerReporting-Startup` (at startup, 10 min delay) and `ComputerReporting-Daily` (repeats every 5 minutes; name is historical), both as SYSTEM.
 
 ## Data Stores & Configurations
 

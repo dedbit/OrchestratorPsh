@@ -27,7 +27,7 @@ Send-ComputerReport
 Two tasks are registered under `\12c\`, both running as `SYSTEM` with "Start when available" on and "Wake the computer" off:
 
 - `ComputerReporting-Startup` — at startup, with a 10 minute delay.
-- `ComputerReporting-Daily` — daily at 12:00.
+- `ComputerReporting-Daily` — repeats every 5 minutes (name is historical; it is no longer a once-daily trigger).
 
 Both run `ScheduledTask\Run-ComputerReport.bat`, which calls `Send-ComputerReport`.
 

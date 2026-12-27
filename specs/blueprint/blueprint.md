@@ -113,7 +113,7 @@ Everything is a PowerShell function (exported from a module) or a script. One ex
 - `CoreUpdaterPackage\ScheduledTask\Install-ScheduledTask.ps1 [-TaskName] [-TriggerType] [-TriggerTime]` — registers the above as a scheduled task.
 
 ### Computer reporting (checks in with the Computer Inventory server)
-- `Install-ComputerReporting -ServerUrl <url> -ApiKey <key> [-SkipAdminCheck] [-DryRun]` — saves local settings and registers two scheduled tasks (startup + daily). Requires elevation.
+- `Install-ComputerReporting -ServerUrl <url> -ApiKey <key> [-SkipAdminCheck] [-DryRun]` — saves local settings and registers two scheduled tasks (at startup, then repeating every 5 minutes). Requires elevation.
 - `Send-ComputerReport` — sends one check-in using the saved local settings.
 - `Uninstall-ComputerReporting [-SkipAdminCheck]` — removes the scheduled tasks and local settings.
   ```powershell
