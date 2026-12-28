@@ -17,6 +17,7 @@ OrchestratorPsh is a PowerShell module suite that runs item-processing workflows
 | `Modules/OrchestratorRouting` | PS module | State machine: evaluates a routing schema against an item's `State`/`Progress`/`RetryCount` and persists transitions via CosmosDB. |
 | `Modules/Worker` | PS module | Batch-processes RoutingItems stage by stage, calling user-supplied stage functions and updating `Progress` only. |
 | `Modules/MessagingModule` | PS module | Placeholder (`Send-Message`/`Receive-Message` are stubs, no real transport yet). |
+| `Modules/ComputerReporting` | PS module | Reports this computer's name, Windows version and last-active time to the `HomeAutomation` repo's Computer Inventory server. Standalone; reuses `CoreUpdaterPackage/ScheduledTask/task-scheduler.ps1` for scheduled-task registration. |
 | `CoreUpdaterPackage` | Script package | Self-contained updater: reads a package list, checks the Azure DevOps Artifacts feed, installs/upgrades local modules. Ships its own copies of the Configuration/OrchestratorAzure/Packaging functions (`Functions/*.ps1`) so it has no module dependency at update time. |
 | `CoreUpdaterPackage/ScheduledTask` | Scripts | Installs a Windows Task Scheduler job (`\12c\Update-12cModules-Task`) that runs the updater, by default daily at 03:00, as SYSTEM. |
 | `Modules/Worker/ScheduledTask` | Scripts | Installs a separate scheduled task that runs `Invoke-Worker`. |
@@ -110,6 +111,15 @@ Everything is a PowerShell function (exported from a module) or a script. One ex
   cd CoreUpdaterPackage; .\Update-12cModules.ps1
   ```
 - `CoreUpdaterPackage\ScheduledTask\Install-ScheduledTask.ps1 [-TaskName] [-TriggerType] [-TriggerTime]` — registers the above as a scheduled task.
+
+### Computer reporting (checks in with the Computer Inventory server)
+- `Install-ComputerReporting -ServerUrl <url> -ApiKey <key> [-SkipAdminCheck] [-DryRun]` — saves local settings and registers two scheduled tasks (at startup, then repeating every 5 minutes). Requires elevation.
+- `Send-ComputerReport` — sends one check-in using the saved local settings.
+- `Uninstall-ComputerReporting [-SkipAdminCheck]` — removes the scheduled tasks and local settings.
+  ```powershell
+  Install-ComputerReporting -ServerUrl "http://pa18433:8081" -ApiKey "example-key"
+  Send-ComputerReport
+  ```
 
 ## Data models
 
@@ -213,7 +223,8 @@ There is no end-user auth layer; "who can call what" is "who can run PowerShell 
 | Azure DevOps Artifacts (NuGet feed `OrchestratorPshRepo22`) | Distribution point for all OrchestratorPsh PowerShell modules; `CoreUpdaterPackage` installs from it, `Packaging` publishes to it. |
 | Azure Cosmos DB (SQL API, REST, no SDK) | Persistent store for RoutingItem state; all calls are hand-rolled HMAC-SHA256-signed REST requests, not the Cosmos SDK. |
 | Azure AD (app registration + service principal) | Identity used for unattended/certificate-based access to the above. |
-| Windows Task Scheduler | Runs the updater and the worker unattended on each machine. |
+| Windows Task Scheduler | Runs the updater, the worker, and computer reporting unattended on each machine. |
+| `HomeAutomation`'s Computer Inventory server (`POST /api/checkin`) | Receives this computer's name/OS/module version check-ins from `Modules/ComputerReporting`. Implemented in the separate `dedbit/HomeAutomation` repo; see its blueprint for the server-side contract. |
 
 ## Environments
 
@@ -237,6 +248,7 @@ There is no end-user auth layer; "who can call what" is "who can run PowerShell 
 | App certificate (`OrchestratorPshKv`) | Unattended scripts (updater, worker, scheduled tasks) | Provisioned via `Installation/Certificate/1-CreateCertificate.ps1` + `2-AzureConfiguration.ps1`; installed into the current user's personal certificate store. | `Connect-12AzureWithCertificate` reads the thumbprint from `environments/dev.json`. | Same test scripts, run as the service principal. | None. |
 | Azure DevOps PAT | Installing/publishing NuGet packages against the Artifacts feed | Stored as Key Vault secret `PAT`; request from whoever administers the Azure DevOps project. | `Get-12cKeyVaultSecret -SecretName "PAT"` after Azure sign-in. | `CoreUpdaterPackage\test-artifacts-feed.ps1`. | None. |
 | Key Vault network access | Any Key Vault call from outside Azure services | Your public IP must be on the allow-list in `Infrastructure/keyVault.bicep`; ask the vault owner to add it and redeploy. | N/A once allow-listed. | N/A | None. |
+| Computer Inventory API key | Authenticating `Send-ComputerReport` check-ins (day-to-day) | Any value agreed with the server's `.env`; canonical value lives in Key Vault secret `ComputerInventoryApiKey`, rotated manually via `Get-12cKeyVaultSecret`/`Set-12cKeyVaultSecret`. | `Install-ComputerReporting -ServerUrl <url> -ApiKey <key>` saves it locally; day-to-day runs never touch Key Vault. | `POST /api/checkin` against a local or test server instance with a test key. | None — use a disposable test key against a local `HomeAutomation` instance, not the real server. |
 
 Agents should use the app certificate identity (least-privileged: secrets `get`/`list` only) for any automated end-to-end test, never the owner identity.
 
@@ -248,8 +260,9 @@ Agents should use the app certificate identity (least-privileged: secrets `get`/
 | Azure Key Vault (`<appName>-dev-kv`) | `CosmosDbConnectionString`, `PAT`, `Packages` (JSON array of module names) secrets | Dev | `Set-12cKeyVaultSecret -SecretName <name> -SecretValue <value>` using the owner identity, or via Azure Portal/CLI. |
 | `CoreUpdaterPackage/config.json` / `packages.json` | Standalone copy of the tenant/app/cert ids and the fallback package list, used only by the updater when it can't reach Key Vault | Dev | Edit directly; kept in sync with `environments/dev.json` by hand. |
 | `Modules/OrchestratorRouting/sample-routing-schema.json` | Example routing schema for tests/demos | n/a | Edit directly; real schemas are passed in-memory to `Invoke-RoutingBySchema` by the caller, not loaded from a fixed path. |
+| `C:\ProgramData\ComputerInventory\settings.json` on each computer running `Modules/ComputerReporting` | `ServerUrl`, `ApiKey` for that computer's check-ins; ACL-restricted to SYSTEM and Administrators | Dev/prod home-network server | Set via `Install-ComputerReporting`; during key rotation, re-run it with the new key from Key Vault. |
 
-There is no local-only `.env`-style file: local runs read the same `environments/dev.json` as everything else.
+There is no local-only `.env`-style file in this repo: local runs read the same `environments/dev.json` as everything else. (`Modules/ComputerReporting`'s per-computer settings file is a separate, machine-local store it introduces — see above.)
 
 ## Scenarios
 
@@ -306,4 +319,17 @@ Feature: Keeping local modules up to date
     When Update-12cModules.ps1 runs
     Then it falls back to the local packages.json file
     And processing continues for every package in that file
+
+Feature: Reporting this computer to the Computer Inventory server
+
+  Scenario: First check-in after install
+    Given Install-ComputerReporting has saved a ServerUrl and ApiKey
+    When Send-ComputerReport runs
+    Then it POSTs computerName, os info and moduleVersion to <ServerUrl>/api/checkin with header X-Api-Key
+    And it returns the server's receivedAt timestamp
+
+  Scenario: The module is not installed yet
+    Given no settings file exists at C:\ProgramData\ComputerInventory\settings.json
+    When Send-ComputerReport runs
+    Then it throws instead of sending a request
 ```

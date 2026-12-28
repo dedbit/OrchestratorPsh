@@ -66,6 +66,9 @@ resource keyVault 'Microsoft.KeyVault/vaults@2023-07-01' = {
         {
           value: '185.162.105.6'
         }
+        {
+          value: '2.106.108.6'
+        }
       ]
     }
   }
