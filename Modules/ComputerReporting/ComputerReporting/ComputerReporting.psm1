@@ -1,6 +1,12 @@
 # ComputerReporting.psm1
 # Reports this computer's name, Windows version and last-active time to the Computer Inventory server on a schedule.
 
+# Module-scoped functions don't inherit a caller's $ErrorActionPreference across the module
+# boundary (their parent scope is the module, not the caller) - set it here so a real failure
+# (a failed copy, icacls, or dot-source) throws instead of being swallowed and silently falling
+# through to a false "installed successfully" message.
+$ErrorActionPreference = 'Stop'
+
 $script:TaskPath = "\12c\"
 $script:StartupTaskName = "ComputerReporting-Startup"
 $script:DailyTaskName = "ComputerReporting-Daily"
@@ -24,10 +30,66 @@ function Protect-ComputerReportingSettingsDirectory {
         [string]$Path
     )
 
-    # Restrict to SYSTEM and Administrators only, matching the convention this module establishes
-    & icacls $Path /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "BUILTIN\Administrators:(OI)(CI)F" | Out-Null
+    # /inheritance:r only strips INHERITED ACEs, and /grant:r only replaces the grant for the named
+    # trustees - neither removes an unrelated explicit ACE (e.g. a stray DENY, or one left by
+    # something else entirely) already sitting on an existing file/folder from before this
+    # convention existed. /reset first wipes all explicit ACEs back to inherited-only, and
+    # takeown guards against an ownership mismatch blocking even that reset. /T on every step
+    # covers existing children too, so a rerun on an already (or partially) populated directory
+    # can't leave stale state behind.
+    $takeownOutput = & takeown /F $Path /R /D Y 2>&1
     if ($LASTEXITCODE -ne 0) {
-        Write-Warning "Failed to restrict permissions on '$Path' (icacls exit code $LASTEXITCODE)."
+        throw "Failed to take ownership of '$Path' (takeown exit code $LASTEXITCODE): $($takeownOutput -join ' ')"
+    }
+    $resetOutput = & icacls $Path /reset /T 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to reset the ACL on '$Path' (icacls exit code $LASTEXITCODE): $($resetOutput -join ' ')"
+    }
+    $grantOutput = & icacls $Path /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "BUILTIN\Administrators:(OI)(CI)F" /T 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to restrict permissions on '$Path' (icacls exit code $LASTEXITCODE): $($grantOutput -join ' '). Aborting rather than leaving the API key readable by other accounts."
+    }
+
+    # Verified by direct reproduction: icacls's /T recursion reliably fixes directories, but does
+    # NOT reliably land the grant on every existing file underneath - a file can come out of the
+    # /T pass above with zero ACEs (nobody, not even Administrators/SYSTEM, can then read/write/
+    # delete it) even though the command reported success. Re-applying the grant directly to each
+    # file's own path (rather than via the parent's /T) is what reliably works - confirmed by
+    # repeated live testing, not assumed.
+    Get-ChildItem -Path $Path -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object {
+        $fileGrantOutput = & icacls $_.FullName /grant:r "SYSTEM:F" "BUILTIN\Administrators:F" 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to restrict permissions on '$($_.FullName)' (icacls exit code $LASTEXITCODE): $($fileGrantOutput -join ' ')."
+        }
+    }
+}
+
+# Antivirus real-time scanning (including plain Windows Defender) can briefly lock a file right
+# after a process closes it from writing - a few hundred ms, just long enough for a script running
+# statements back-to-back to collide with it, even though the same commands typed by hand (with
+# natural pauses between them) sail through. Retries with a short delay ride out that window
+# instead of failing the whole install on a transient lock.
+function Invoke-ComputerReportingWithRetry {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [scriptblock]$Action,
+
+        [int]$MaxAttempts = 6,
+
+        [int]$DelayMilliseconds = 500
+    )
+
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        try {
+            & $Action
+            return
+        } catch {
+            if ($attempt -eq $MaxAttempts) {
+                throw
+            }
+            Start-Sleep -Milliseconds $DelayMilliseconds
+        }
     }
 }
 
@@ -67,7 +129,49 @@ function Get-ComputerReportingOsInfo {
     }
 }
 
+# Finds the ScheduledTask folder (Run-ComputerReport.bat/.ps1) next to wherever this module was
+# imported from. Tries both layouts the module can ship in: sibling of the module file itself
+# (a packaged/installed module, where everything sits in one version folder) and sibling of the
+# module's parent folder (this repo's dev checkout, where ScheduledTask sits next to the
+# ComputerReporting\ subfolder rather than next to ComputerReporting.psm1 itself).
+function Get-ComputerReportingSourceScheduledTaskDirectory {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$ModuleDirectory
+    )
+
+    foreach ($candidate in @(
+            (Join-Path $ModuleDirectory "ScheduledTask"),
+            (Join-Path (Split-Path $ModuleDirectory -Parent) "ScheduledTask")
+        )) {
+        if (Test-Path (Join-Path $candidate "Run-ComputerReport.bat")) {
+            return $candidate
+        }
+    }
+
+    throw "Could not find the ScheduledTask launcher (Run-ComputerReport.bat) next to the ComputerReporting module at '$ModuleDirectory'."
+}
+
+# task-scheduler.ps1 is vendored into this module's own ScheduledTask folder (see that folder's
+# copy) specifically so the module is self-contained - packaged/installed on its own, it has no
+# CoreUpdaterPackage sibling to fall back to.
+function Get-ComputerReportingTaskSchedulerHelperPath {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$ScheduledTaskDirectory
+    )
+
+    $helperPath = Join-Path $ScheduledTaskDirectory "task-scheduler.ps1"
+    if (-not (Test-Path $helperPath)) {
+        throw "task-scheduler.ps1 not found at '$helperPath'. It should be vendored alongside Run-ComputerReport.bat/.ps1."
+    }
+    return $helperPath
+}
+
 # Registers the module's scheduled tasks: at startup (10 minute delay) and every 5 minutes thereafter, both running as SYSTEM.
+# $WorkingDirectory must already contain task-scheduler.ps1 (Install-ComputerReporting copies it there).
 function Register-ComputerReportingScheduledTask {
     [CmdletBinding()]
     param(
@@ -78,11 +182,9 @@ function Register-ComputerReportingScheduledTask {
         [string]$WorkingDirectory
     )
 
-    $scriptRootPath = $PSScriptRoot ? $PSScriptRoot : (Get-Location).Path
-    $taskSchedulerHelperPath = Join-Path (Split-Path (Split-Path (Split-Path $scriptRootPath -Parent) -Parent) -Parent) "CoreUpdaterPackage\ScheduledTask\task-scheduler.ps1"
-
+    $taskSchedulerHelperPath = Join-Path $WorkingDirectory "task-scheduler.ps1"
     if (-not (Test-Path $taskSchedulerHelperPath)) {
-        throw "Scheduled task helper not found at $taskSchedulerHelperPath. Ensure CoreUpdaterPackage\ScheduledTask\task-scheduler.ps1 exists."
+        throw "Scheduled task helper not found at $taskSchedulerHelperPath."
     }
     . $taskSchedulerHelperPath
 
@@ -153,38 +255,63 @@ function Install-ComputerReporting {
         throw "ServerUrl must be an absolute http or https URL, e.g. 'http://pa18433:8081'."
     }
 
+    $moduleDirectory = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
+    $sourceScheduledTaskDir = Get-ComputerReportingSourceScheduledTaskDirectory -ModuleDirectory $moduleDirectory
+    $sourceBatchFilePath = Join-Path $sourceScheduledTaskDir "Run-ComputerReport.bat"
+    $sourceRunnerPath = Join-Path $sourceScheduledTaskDir "Run-ComputerReport.ps1"
+    $sourceTaskSchedulerHelperPath = Get-ComputerReportingTaskSchedulerHelperPath -ScheduledTaskDirectory $sourceScheduledTaskDir
+
     $settingsDir = Get-ComputerReportingSettingsDirectory
     $settingsPath = Get-ComputerReportingSettingsPath
-    $scriptRootPath = $PSScriptRoot ? $PSScriptRoot : (Get-Location).Path
-    $scheduledTaskDir = Join-Path (Split-Path $scriptRootPath -Parent) "ScheduledTask"
-    $batchFilePath = Join-Path $scheduledTaskDir "Run-ComputerReport.bat"
+    # Runtime files run by the SYSTEM scheduled tasks live under a copy here, not wherever the
+    # module happened to be imported from - that source location (a dev checkout, a synced
+    # OneDrive folder, ...) is typically writable by the signed-in user, which would otherwise let
+    # that user's own unprivileged processes tamper with code that SYSTEM executes every 5 minutes.
+    $binDir = Join-Path $settingsDir "bin"
+    $destScheduledTaskDir = Join-Path $binDir "ScheduledTask"
+    $destModuleDir = Join-Path $binDir "ComputerReporting"
+    $destBatchFilePath = Join-Path $destScheduledTaskDir "Run-ComputerReport.bat"
     $normalizedServerUrl = $ServerUrl.TrimEnd('/')
 
     if ($DryRun) {
         Write-Host "Dry run: would write settings to '$settingsPath' with ServerUrl '$normalizedServerUrl'." -ForegroundColor Cyan
-        Write-Host "Dry run: would register scheduled tasks '$script:StartupTaskName' and '$script:DailyTaskName' under '$script:TaskPath', running '$batchFilePath' as SYSTEM." -ForegroundColor Cyan
+        Write-Host "Dry run: would copy runtime files from '$sourceScheduledTaskDir' to protected folder '$binDir' and register scheduled tasks '$script:StartupTaskName' and '$script:DailyTaskName' under '$script:TaskPath', running '$destBatchFilePath' as SYSTEM." -ForegroundColor Cyan
         return
-    }
-
-    if (-not (Test-Path $batchFilePath)) {
-        throw "Scheduled task launcher not found at $batchFilePath."
     }
 
     if (-not (Test-Path $settingsDir)) {
         New-Item -ItemType Directory -Path $settingsDir -Force | Out-Null
+    }
+    # Protect the settings directory before writing the key into it, so settings.json inherits an
+    # already-locked-down ACL at creation time instead of briefly sitting in a world-readable folder.
+    Protect-ComputerReportingSettingsDirectory -Path $settingsDir
+
+    # A settings.json left over from an earlier run (e.g. created under a different ACL/ownership
+    # before this module existed, or while the scheduled task was already running and holding it
+    # open) can block Set-Content even once the directory's own ACL is correct. Remove it first so
+    # the file that gets written is always fresh and inherits the directory's current ACL.
+    if (Test-Path -LiteralPath $settingsPath) {
+        Invoke-ComputerReportingWithRetry -Action { Remove-Item -LiteralPath $settingsPath -Force -ErrorAction Stop }
     }
 
     $settings = [PSCustomObject]@{
         ServerUrl = $normalizedServerUrl
         ApiKey    = $ApiKey
     }
-    $settings | ConvertTo-Json | Set-Content -Path $settingsPath -Encoding UTF8
+    $settingsJson = $settings | ConvertTo-Json
+    Invoke-ComputerReportingWithRetry -Action { $settingsJson | Set-Content -Path $settingsPath -Encoding UTF8 -ErrorAction Stop }
 
-    Protect-ComputerReportingSettingsDirectory -Path $settingsDir
+    New-Item -ItemType Directory -Path $destScheduledTaskDir, $destModuleDir -Force | Out-Null
+    Copy-Item -Path $sourceBatchFilePath -Destination $destScheduledTaskDir -Force
+    Copy-Item -Path $sourceRunnerPath -Destination $destScheduledTaskDir -Force
+    Copy-Item -Path $sourceTaskSchedulerHelperPath -Destination (Join-Path $destScheduledTaskDir "task-scheduler.ps1") -Force
+    Copy-Item -Path (Join-Path $moduleDirectory "ComputerReporting.psd1") -Destination $destModuleDir -Force
+    Copy-Item -Path (Join-Path $moduleDirectory "ComputerReporting.psm1") -Destination $destModuleDir -Force
+    Protect-ComputerReportingSettingsDirectory -Path $binDir
 
-    Register-ComputerReportingScheduledTask -BatchFilePath $batchFilePath -WorkingDirectory $scheduledTaskDir
+    Register-ComputerReportingScheduledTask -BatchFilePath $destBatchFilePath -WorkingDirectory $destScheduledTaskDir
 
-    Write-Host "ComputerReporting installed. Settings saved to '$settingsPath'; scheduled tasks registered under '$script:TaskPath'." -ForegroundColor Green
+    Write-Host "ComputerReporting installed. Settings saved to '$settingsPath'; runtime files protected under '$binDir'; scheduled tasks registered under '$script:TaskPath'." -ForegroundColor Green
 }
 
 <#
@@ -269,6 +396,12 @@ function Uninstall-ComputerReporting {
     }
 
     $settingsDir = Get-ComputerReportingSettingsDirectory
+    $binDir = Join-Path $settingsDir "bin"
+    if (Test-Path $binDir) {
+        Remove-Item -Path $binDir -Recurse -Force
+        Write-Host "Removed runtime files at '$binDir'." -ForegroundColor Green
+    }
+
     if ((Test-Path $settingsDir) -and -not (Get-ChildItem -Path $settingsDir -ErrorAction SilentlyContinue)) {
         Remove-Item -Path $settingsDir -Force
     }

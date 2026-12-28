@@ -12,5 +12,6 @@
   </metadata>
   <files>
     <file src="ComputerReporting\**" target="" />
+    <file src="ScheduledTask\**" target="ScheduledTask" />
   </files>
 </package>

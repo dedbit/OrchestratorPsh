@@ -18,9 +18,9 @@ Install-ComputerReporting -ServerUrl "http://pa18433:8081" -ApiKey "example-key"
 Send-ComputerReport
 ```
 
-## Local settings
+## Local settings and runtime files
 
-`C:\ProgramData\ComputerInventory\settings.json` holds `ServerUrl` and `ApiKey`. The directory's ACL is restricted to `SYSTEM` and `BUILTIN\Administrators` only.
+`C:\ProgramData\ComputerInventory\settings.json` holds `ServerUrl` and `ApiKey`. `Install-ComputerReporting` also copies the module and its `ScheduledTask` launcher into `C:\ProgramData\ComputerInventory\bin\` rather than pointing the scheduled tasks at wherever the module was imported from. Both `settings.json`'s directory and `bin\` are ACL-restricted to `SYSTEM` and `BUILTIN\Administrators` only — this also keeps the SYSTEM-run scheduled tasks from executing code out of a location the signed-in user (or anything running as them) could modify.
 
 ## Scheduled tasks
 
@@ -29,7 +29,7 @@ Two tasks are registered under `\12c\`, both running as `SYSTEM` with "Start whe
 - `ComputerReporting-Startup` — at startup, with a 10 minute delay.
 - `ComputerReporting-Daily` — repeats every 5 minutes (name is historical; it is no longer a once-daily trigger).
 
-Both run `ScheduledTask\Run-ComputerReport.bat`, which calls `Send-ComputerReport`.
+Both run the copy of `ScheduledTask\Run-ComputerReport.bat` under `C:\ProgramData\ComputerInventory\bin\`, which calls `Send-ComputerReport`. `ScheduledTask\task-scheduler.ps1` is this module's own vendored copy of `CoreUpdaterPackage\ScheduledTask\task-scheduler.ps1`, so the module is self-contained whether it's used from this checkout, installed from the package feed, or vendored elsewhere (e.g. a machine-setup installer) — it never reaches outside its own folder for that dependency.
 
 ## API key rotation
 

@@ -7,7 +7,7 @@ try {
     Write-Host "Starting Send-ComputerReport execution..." -ForegroundColor Cyan
     Write-Host "Timestamp: $(Get-Date)" -ForegroundColor Gray
 
-    $scriptRootPath = $PSScriptRoot ? $PSScriptRoot : (Get-Location).Path
+    $scriptRootPath = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
     $moduleManifestPath = Join-Path (Split-Path $scriptRootPath -Parent) "ComputerReporting\ComputerReporting.psd1"
 
     if (-not (Test-Path $moduleManifestPath)) {

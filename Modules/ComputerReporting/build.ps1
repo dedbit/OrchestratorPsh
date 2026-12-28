@@ -13,7 +13,7 @@ $OutputDirectory = Join-Path -Path $scriptRootPath -ChildPath "..\..\Output"
 
 # --- Module Imports ---
 try {
-    Import-Module "..\Packaging\Packaging.psd1" -Force # Import the Packaging module using a relative path
+    Import-Module (Join-Path $scriptRootPath "..\Packaging\Packaging.psd1") -Force
     Write-Host "Packaging module imported successfully." -ForegroundColor Green
 } catch {
     Write-Error "Failed to import Packaging module: $($_.Exception.Message)"
